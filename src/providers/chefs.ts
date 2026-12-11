@@ -10,8 +10,10 @@
  *
  * Per-file URLs are {filesUrl}/{id}, so upload only needs to return { id, name, size, type }.
  *
- *   Upload:   POST   {filesUrl}?workspaceId=<id>[&<submissionParam>=<id>]
- *                    (multipart: <fileKey>, fileName, submissionId?, dir?)
+ *   Upload:   POST   {filesUrl}?workspaceId=<id>&<submissionParam>=<id>
+ *                    Each query param is sent only when its id is set (the submission one only
+ *                    with submissionParam), so the query may hold either one or none, e.g.
+ *                    {filesUrl}?submissionId=<id>. Multipart: <fileKey>, fileName, submissionId?, dir?
  *   Download: GET    {filesUrl}/{id}
  *   Delete:   DELETE {filesUrl}/{id}
  *   ...all with `Authorization: Bearer <token>`.

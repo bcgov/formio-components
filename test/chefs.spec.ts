@@ -129,11 +129,12 @@ describe('chefs storage provider', () => {
       );
     });
 
-    it('sends what v0.0.3 sent when submissionParam is unset', async () => {
+    it('sends what v0.0.3 sent for a UUID workspace id when submissionParam is unset', async () => {
       await upload(provider({ getWorkspaceId: () => WORKSPACE_ID, getSubmissionId: () => SUBMISSION_ID }));
 
       const request = lastRequest();
-      // v0.0.3: `${base}?${workspaceParam}=${encodeURIComponent(workspaceId)}`
+      // v0.0.3: `${base}?${workspaceParam}=${encodeURIComponent(workspaceId)}`. URLSearchParams gives
+      // the same bytes for UUIDs, but not for ids with spaces or !'()~ (same value once decoded).
       expect(request.url).to.equal(`${FILES_URL}?workspaceId=${encodeURIComponent(WORKSPACE_ID)}`);
       const fields: string[] = [];
       request.body!.forEach((_value, name) => fields.push(name));
