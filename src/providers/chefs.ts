@@ -10,7 +10,10 @@
  *
  * Per-file URLs are {filesUrl}/{id}, so upload only needs to return { id, name, size, type }.
  *
- *   Upload:   POST   {filesUrl}?workspaceId=<id>  (multipart: <fileKey>, fileName, submissionId?, dir?)
+ *   Upload:   POST   {filesUrl}?workspaceId=<id>&<submissionParam>=<id>
+ *                    Each query param is sent only when its id is set (the submission one only
+ *                    with submissionParam), so the query may hold either one or none, e.g.
+ *                    {filesUrl}?submissionId=<id>. Multipart: <fileKey>, fileName, submissionId?, dir?
  *   Download: GET    {filesUrl}/{id}
  *   Delete:   DELETE {filesUrl}/{id}
  *   ...all with `Authorization: Bearer <token>`.
@@ -32,7 +35,10 @@ export interface ChefsProviderConfig {
   getToken: Resolvable;
   /** Current workspace id — added as ?workspaceId= on upload when set. */
   getWorkspaceId?: Resolvable;
-  /** Current CHEFS submission id (the owning resource) — sent as submissionId when set. */
+  /**
+   * Current CHEFS submission id (the owning resource) — sent as the submissionField multipart field
+   * when set, and also as the submissionParam query param when that is configured.
+   */
   getSubmissionId?: Resolvable;
   /** Signed-in user's id ('' when anonymous). Defaults to the token's iss + sub. */
   getUserId?: Resolvable;
@@ -51,6 +57,12 @@ export interface ChefsProviderConfig {
   submissionField?: string;
   /** Query param name for the workspace id. Default 'workspaceId'. */
   workspaceParam?: string;
+  /**
+   * Query param name for the submission id on upload, e.g. 'submissionId'. No default: when unset,
+   * the submission id travels only in the multipart body. Set it when the server has to authorize
+   * the upload before reading the body; the submissionField multipart field is still sent.
+   */
+  submissionParam?: string;
 }
 
 // Give an opened tab time to read the blob before revoking its object URL.
@@ -147,6 +159,7 @@ export function createChefsProvider(config: ChefsProviderConfig) {
     dirField = 'dir',
     submissionField = 'submissionId',
     workspaceParam = 'workspaceId',
+    submissionParam,
   } = config || ({} as ChefsProviderConfig);
 
   if (!filesUrl || !getToken) {
@@ -201,10 +214,17 @@ export function createChefsProvider(config: ChefsProviderConfig) {
       throw Object.assign(new Error('The file was added by a different user.'), { code: 'user-mismatch' });
     }
 
+    // The query is the only place ids can reach the server ahead of the multipart body
+    const query = new URLSearchParams();
+    if (workspaceId) {
+      query.append(workspaceParam, workspaceId);
+    }
+    if (submissionParam && submissionId) {
+      query.append(submissionParam, submissionId);
+    }
+    const queryString = query.toString();
     const separator = base.includes('?') ? '&' : '?';
-    const uploadUrl = workspaceId
-      ? `${base}${separator}${workspaceParam}=${encodeURIComponent(workspaceId)}`
-      : base;
+    const uploadUrl = queryString ? `${base}${separator}${queryString}` : base;
 
     const body = new FormData();
     body.append(fileKey || 'file', file, file.name);
