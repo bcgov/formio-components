@@ -121,7 +121,9 @@ export default class BCGovFile extends ParentComponent {
   // Backs resolvedFiles; no initializer, since Form.io assigns it during construction
   private resolvedUploads: any[];
   private resyncingLeftovers = false;
-  // Set on destroy, so a refresh still in flight doesn't schedule retries for a component that's gone
+  // Set on destroy. Form.io rebuilds replace components (e.g. @formio/react builds a form twice), and
+  // a refresh still in flight must then leave restoring and uploading to the live component, or the
+  // file is uploaded by one that's gone and the live one shows it as pending until its next retry.
   private offlineDestroyed = false;
   // Uploaded from browser storage in this page load, so their rows can say so
   private uploadedFromStorage = new WeakSet<object>();
@@ -311,6 +313,12 @@ export default class BCGovFile extends ParentComponent {
       return placeholder;
     }
 
+    // Destroyed while the file was being stored or claimed: keep the stored copy for the live
+    // component to restore and upload, rather than upload it from here
+    if (this.offlineDestroyed && placeholder) {
+      return placeholder;
+    }
+
     let fileInfo: any;
     try {
       fileToSync.reachedProvider = true;
@@ -486,7 +494,7 @@ export default class BCGovFile extends ParentComponent {
    * restoring or uploading (which deletes the stored copy) would lose the files.
    */
   public refreshOfflineFiles() {
-    if (this.builderMode || this.options?.readOnly || this.options?.preview) {
+    if (this.offlineDestroyed || this.builderMode || this.options?.readOnly || this.options?.preview) {
       return this.offlineRefresh;
     }
     this.offlineRefresh = this.offlineRefresh
@@ -807,6 +815,9 @@ export default class BCGovFile extends ParentComponent {
    * because the window was closed before the submission data was saved anywhere.
    */
   private async restoreOfflineFiles() {
+    if (this.offlineDestroyed) {
+      return;
+    }
     await this.resolveOfflinePlaceholders();
     await this.forgetUploadedRecords(() => false).catch(() => undefined);
     const scope = this.offlineScope;
@@ -839,7 +850,8 @@ export default class BCGovFile extends ParentComponent {
     let missing = candidates
       .filter((_, i) => !claimed[i])
       .sort((a, b) => a.meta.createdAt - b.meta.createdAt);
-    if (!missing.length) {
+    // Destroyed while reading storage: the live component restores them
+    if (!missing.length || this.offlineDestroyed) {
       return;
     }
 
@@ -906,6 +918,9 @@ export default class BCGovFile extends ParentComponent {
     const path = this.offlineComponentPath;
     this.storedFilesPath = path;
     for (const placeholder of this.storedFilesOnForm()) {
+      if (this.offlineDestroyed) {
+        return;
+      }
       const lookup = await this.lookupOwnOfflineFile(placeholder);
       if (lookup.status === 'own' && lookup.record.meta.componentPath !== path) {
         await updateOfflineFileMeta(placeholder.offlineStorage, placeholder.offlineKey, { componentPath: path })
@@ -996,6 +1011,9 @@ export default class BCGovFile extends ParentComponent {
         replacements.set(fileInfo, lookup.record.meta.uploaded);
       }
     }
+    if (this.offlineDestroyed) {
+      return;
+    }
     const uploaded = new Map<string, any>();
     replacements.forEach((fileInfo, placeholder) => uploaded.set(placeholder.offlineKey, fileInfo));
     this.tidyOfflineValue(uploaded);
@@ -1042,7 +1060,7 @@ export default class BCGovFile extends ParentComponent {
   }
 
   private async retryOfflineFiles() {
-    if (!this.browserIsOnline() || this.isSyncing) {
+    if (this.offlineDestroyed || !this.browserIsOnline() || this.isSyncing) {
       return;
     }
     const pending = (this.dataValue || []).filter((f: any) => f?.offline);
@@ -1057,23 +1075,40 @@ export default class BCGovFile extends ParentComponent {
     }
 
     const rows: any[] = [];
+    const uploadedElsewhere = new Map<string, any>();
     for (const placeholder of pending) {
       // Another tab or window may share this storage and be uploading the same file; skip it then.
       // If that upload succeeds the stored copy is gone and the next refresh hides the placeholder.
       const release = await claimOfflineFile(placeholder.offlineKey);
+      // Destroyed meanwhile: leave the file to the live component (destroy released earlier claims)
+      if (this.offlineDestroyed) {
+        release?.();
+        return;
+      }
       if (!release) {
         continue;
       }
       // Read after claiming, so a file another tab just finished uploading isn't uploaded again
       const record = await getOfflineFile(placeholder.offlineStorage, placeholder.offlineKey).catch(() => null);
-      // An uploaded record means another tab got there first; the next refresh swaps it in
       if (record?.blob && this.isOwnedBy(record.meta, userId)) {
         const row = this.retryRow(placeholder, record);
         this.holdClaim(row, release);
         rows.push(row);
       } else {
         release();
+        // Uploaded since it was restored (by another tab, or by this one before a rebuild): show the
+        // upload now rather than leave the row pending until the next retry
+        if (record?.meta?.uploaded && this.isOwnedBy(record.meta, userId)) {
+          uploadedElsewhere.set(placeholder.offlineKey, record.meta.uploaded);
+        }
       }
+    }
+    if (this.offlineDestroyed) {
+      rows.forEach((row) => row.releaseClaim?.());
+      return;
+    }
+    if (uploadedElsewhere.size) {
+      this.tidyOfflineValue(uploadedElsewhere);
     }
     // A sync may have started while the files were read; the timer tries again
     if (!rows.length || this.isSyncing) {
